@@ -3,7 +3,7 @@
 // ============================================================
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getDatabase, ref, set, onValue, remove, get, push, onChildAdded, onChildRemoved, onDisconnect }
+import { getDatabase, ref, set, update, onValue, remove, get, push, onChildAdded, onChildRemoved, onDisconnect }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ------- State global ----------------------------------------
@@ -20,27 +20,7 @@ let localStream = null;
 let peerConnections = {}; // { uid: RTCPeerConnection }
 let isVoiceActive = false;
 let isMuted = false;
-const iceServers = {
-    iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { 
-            urls: 'turn:openrelay.metered.ca:80',
-            username: 'openrelayproject',
-            credential: 'openrelayproject'
-        },
-        { 
-            urls: 'turn:openrelay.metered.ca:443',
-            username: 'openrelayproject',
-            credential: 'openrelayproject'
-        },
-        { 
-            urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-            username: 'openrelayproject',
-            credential: 'openrelayproject'
-        }
-    ]
-};
+let iceServers = null;
 
 
 // ============================================================
@@ -84,8 +64,20 @@ function startDashboard(room) {
 
         const data = snapshot.val() || {};
 
-        videos = Array.isArray(data.videos) ? data.videos : [];
-        pinned = data.pinned || (videos[0] ?? "");
+        const newVideos = Array.isArray(data.videos) ? data.videos : [];
+        const newPinned = data.pinned || (newVideos[0] ?? "");
+
+        // Cek apakah data video benar-benar berubah (mengabaikan perubahan WebRTC dll)
+        const isVideosChanged = JSON.stringify(newVideos) !== JSON.stringify(videos);
+        const isPinnedChanged = newPinned !== pinned;
+
+        if (!isVideosChanged && !isPinnedChanged && document.getElementById("mainVideo").innerHTML !== "") {
+            // Tidak ada perubahan pada video, jangan render ulang
+            return;
+        }
+
+        videos = newVideos;
+        pinned = newPinned;
 
         render();
         updateSyncStatus(true);
@@ -101,7 +93,7 @@ function startDashboard(room) {
 function saveToFirebase() {
     if (!roomRef) return;
 
-    set(roomRef, {
+    update(roomRef, {
         videos: videos,
         pinned: pinned,
         updatedAt: Date.now()
@@ -160,7 +152,8 @@ window.addVideo = function () {
     videos.push(id);
     pinned = id;           // video baru langsung jadi video utama
 
-    saveToFirebase();      // Firebase akan trigger onValue → render()
+    saveToFirebase();      
+    render(); // Update UI secara instan
 
     closePopup();
 };
@@ -170,10 +163,14 @@ window.addVideo = function () {
 // RENDER
 // ============================================================
 
+const videoCards = {}; // Cache untuk menyimpan elemen kartu video agar tidak ter-refresh
+
 function createCard(id) {
+    if (videoCards[id]) return videoCards[id];
 
     const div = document.createElement("div");
     div.className = "video-card";
+    div.id = "card_" + id;
 
     div.innerHTML = `
         <button class="pin-btn" title="Jadikan video utama">⭐</button>
@@ -187,15 +184,21 @@ function createCard(id) {
 
     // Klik card → jadikan video utama
     div.onclick = () => {
-        pinned = id;
-        saveToFirebase();
+        if (pinned !== id) {
+            pinned = id;
+            saveToFirebase();
+            render(); // Update UI secara instan
+        }
     };
 
     // Tombol pin
     div.querySelector(".pin-btn").onclick = (e) => {
         e.stopPropagation();
-        pinned = id;
-        saveToFirebase();
+        if (pinned !== id) {
+            pinned = id;
+            saveToFirebase();
+            render(); // Update UI secara instan
+        }
     };
 
     // Tombol hapus
@@ -204,46 +207,80 @@ function createCard(id) {
         videos = videos.filter(v => v !== id);
         if (id === pinned) pinned = videos[0] ?? "";
         saveToFirebase();
+        render(); // Update UI secara instan
     };
 
+    videoCards[id] = div;
     return div;
 }
 
 
 function render() {
-
     const mainVideo = document.getElementById("mainVideo");
     const sideVideos = document.getElementById("sideVideos");
     const bottomVideos = document.getElementById("bottomVideos");
 
-    mainVideo.innerHTML = "";
-    sideVideos.innerHTML = "";
-    bottomVideos.innerHTML = "";
-
-    if (videos.length === 0) return;
+    if (videos.length === 0) {
+        mainVideo.innerHTML = "";
+        sideVideos.innerHTML = "";
+        bottomVideos.innerHTML = "";
+        return;
+    }
 
     // ---- Video utama (dengan suara) -------------------------
-    const mainFrame = document.createElement("iframe");
-    mainFrame.src = `https://www.youtube.com/embed/${pinned}?autoplay=1`;
-    mainFrame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
-    mainFrame.allowFullscreen = true;
-    mainVideo.appendChild(mainFrame);
+    // Cek apakah video utama saat ini sudah sesuai
+    const currentMainFrame = mainVideo.querySelector("iframe");
+    const expectedMainSrc = `https://www.youtube.com/embed/${pinned}?autoplay=1`;
+    
+    if (!currentMainFrame || currentMainFrame.src !== expectedMainSrc) {
+        mainVideo.innerHTML = "";
+        const mainFrame = document.createElement("iframe");
+        mainFrame.src = expectedMainSrc;
+        mainFrame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
+        mainFrame.allowFullscreen = true;
+        mainVideo.appendChild(mainFrame);
+    }
+
+    // ---- Bersihkan card yang sudah dihapus ------------------
+    Object.keys(videoCards).forEach(id => {
+        if (!videos.includes(id) || id === pinned) {
+            if (videoCards[id] && videoCards[id].parentNode) {
+                videoCards[id].parentNode.removeChild(videoCards[id]);
+            }
+            if (!videos.includes(id)) {
+                delete videoCards[id]; // Hapus dari cache jika benar-benar dihapus
+            }
+        }
+    });
 
     // ---- Video lainnya --------------------------------------
     const others = videos.filter(v => v !== pinned);
     const sideCount = 5;
 
     sideVideos.style.gridTemplateRows =
-        `repeat(${Math.min(sideCount, others.length)}, 1fr)`;
+        `repeat(${Math.min(sideCount, Math.max(1, others.length))}, 1fr)`;
 
     others.forEach((id, index) => {
         const card = createCard(id);
-        if (index < sideCount) {
-            sideVideos.appendChild(card);
-        } else {
-            bottomVideos.appendChild(card);
+        const targetContainer = index < sideCount ? sideVideos : bottomVideos;
+        
+        // Hanya pindahkan ke container jika belum ada di sana
+        if (card.parentNode !== targetContainer) {
+            targetContainer.appendChild(card);
         }
     });
+
+    // PENTING: Workaround untuk Bug Browser (Acoustic Echo Cancellation)
+    // Saat video YouTube baru berputar, browser kadang mematikan mikrofon secara otomatis
+    // untuk mencegah suara masuk kembali (feedback). Kita lakukan "refresh mic" otomatis di sini.
+    if (typeof isVoiceActive !== 'undefined' && isVoiceActive && localStream && !isMuted) {
+        localStream.getAudioTracks().forEach(track => {
+            track.enabled = false;
+            setTimeout(() => {
+                if (!isMuted) track.enabled = true;
+            }, 100); // nyalakan lagi setelah 100 milidetik
+        });
+    }
 }
 
 
@@ -294,7 +331,11 @@ window.toggleVoice = async function() {
     if (!isVoiceActive) {
         // Start Voice
         try {
-            localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            // Minta izin mic
+            localStream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true },
+                video: false
+            });
             isVoiceActive = true;
             isMuted = false;
             
@@ -303,6 +344,24 @@ window.toggleVoice = async function() {
             btn.querySelector(".text").textContent = "Mute";
             btn.querySelector(".icon").textContent = "🎙️";
             
+            // Ambil kredensial TURN server dari API Metered.ca
+            if (!iceServers) {
+                try {
+                    const response = await fetch("https://eduquiz.metered.live/api/v1/turn/credentials?apiKey=082dcb65db4ee4b6395dc6f7f2ef6f41beb0");
+                    const servers = await response.json();
+                    iceServers = { iceServers: servers };
+                } catch (err) {
+                    console.error("Gagal mengambil kredensial TURN:", err);
+                    // Fallback ke STUN Google jika API gagal
+                    iceServers = {
+                        iceServers: [
+                            { urls: 'stun:stun.l.google.com:19302' },
+                            { urls: 'stun:stun1.l.google.com:19302' }
+                        ]
+                    };
+                }
+            }
+
             joinWebRTC();
         } catch (err) {
             console.error("Error accessing microphone:", err);
