@@ -3,7 +3,7 @@
 // ============================================================
 
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getDatabase, ref, set, onValue, remove, get, push, onChildAdded, onDisconnect }
+import { getDatabase, ref, set, onValue, remove, get, push, onChildAdded, onChildRemoved, onDisconnect }
     from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ------- State global ----------------------------------------
@@ -23,7 +23,22 @@ let isMuted = false;
 const iceServers = {
     iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { 
+            urls: 'turn:openrelay.metered.ca:80',
+            username: 'openrelayproject',
+            credential: 'openrelayproject'
+        },
+        { 
+            urls: 'turn:openrelay.metered.ca:443',
+            username: 'openrelayproject',
+            credential: 'openrelayproject'
+        },
+        { 
+            urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+            username: 'openrelayproject',
+            credential: 'openrelayproject'
+        }
     ]
 };
 
@@ -318,6 +333,7 @@ window.toggleVoice = async function() {
 };
 
 function joinWebRTC() {
+    console.log("Joining WebRTC with UID:", myUid);
     const usersRef = ref(db, `rooms/${roomName}/webrtc/users`);
     const myUserRef = ref(db, `rooms/${roomName}/webrtc/users/${myUid}`);
     const signalsRef = ref(db, `rooms/${roomName}/webrtc/signals/${myUid}`);
@@ -330,24 +346,42 @@ function joinWebRTC() {
     onChildAdded(usersRef, (snapshot) => {
         const otherUid = snapshot.key;
         if (otherUid !== myUid) {
+            console.log("Detected other user:", otherUid);
             // Untuk menghindari konflik (kedua sisi mengirim penawaran),
             // hanya satu pihak yang membuat penawaran (berdasarkan urutan UID)
             if (myUid > otherUid) {
+                console.log("I am initiator for", otherUid);
                 createPeerConnection(otherUid, true);
+            } else {
+                console.log("I am waiting for offer from", otherUid);
             }
         }
+    });
+
+    // Listen ketika pengguna keluar dari room
+    onChildRemoved(usersRef, (snapshot) => {
+        const otherUid = snapshot.key;
+        console.log("User left:", otherUid);
+        if (peerConnections[otherUid]) {
+            peerConnections[otherUid].close();
+            delete peerConnections[otherUid];
+        }
+        const audioEl = document.getElementById("audio_" + otherUid);
+        if (audioEl) audioEl.remove();
     });
 
     // Listen untuk sinyal yang masuk (Offer, Answer, ICE Candidates)
     onChildAdded(signalsRef, async (snapshot) => {
         const signal = snapshot.val();
         const fromUid = signal.from;
+        console.log(`Received ${signal.type} from ${fromUid}`);
 
         if (signal.type === 'offer') {
             const pc = createPeerConnection(fromUid, false);
             await pc.setRemoteDescription(new RTCSessionDescription(signal.data));
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
+            console.log("Sending answer to", fromUid);
             sendSignal(fromUid, 'answer', answer);
             
             // Tambahkan kandidat ICE yang mungkin tertunda
@@ -357,8 +391,13 @@ function joinWebRTC() {
             }
         } else if (signal.type === 'answer') {
             const pc = peerConnections[fromUid];
-            if (pc && pc.signalingState !== 'stable') {
-                await pc.setRemoteDescription(new RTCSessionDescription(signal.data));
+            if (pc) {
+                try {
+                    await pc.setRemoteDescription(new RTCSessionDescription(signal.data));
+                    console.log("Remote description set from answer");
+                } catch (err) {
+                    console.error("Failed to set answer:", err);
+                }
             }
             // Tambahkan kandidat ICE yang mungkin tertunda
             if (pc && pc.pendingCandidates) {
@@ -400,6 +439,7 @@ function createPeerConnection(otherUid, isInitiator) {
 
     // Terima audio track dari peer
     pc.ontrack = (event) => {
+        console.log("Received remote track from", otherUid);
         const audioContainer = document.getElementById("audioContainer");
         let audioEl = document.getElementById("audio_" + otherUid);
         
@@ -407,14 +447,26 @@ function createPeerConnection(otherUid, isInitiator) {
             audioEl = document.createElement("audio");
             audioEl.id = "audio_" + otherUid;
             audioEl.autoplay = true;
+            // Tampilkan elemen audio sebagai kontrol untuk debugging
+            audioEl.controls = true; 
+            audioEl.style.height = "30px";
+            audioEl.style.marginTop = "10px";
+            audioContainer.style.display = "block"; // Munculkan containernya
             audioContainer.appendChild(audioEl);
         }
-        audioEl.srcObject = event.streams[0];
+        
+        if (event.streams && event.streams[0]) {
+            audioEl.srcObject = event.streams[0];
+        } else {
+            audioEl.srcObject = new MediaStream([event.track]);
+        }
     };
 
-    // Bersihkan jika koneksi putus
+    // Bersihkan jika koneksi gagal atau ditutup
     pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+        console.log(`ICE Connection State [${otherUid}]:`, pc.iceConnectionState);
+        // Jangan putus koneksi saat 'disconnected' karena bisa jadi itu hanya terputus sementara
+        if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
             const audioEl = document.getElementById("audio_" + otherUid);
             if (audioEl) audioEl.remove();
             pc.close();
@@ -424,10 +476,11 @@ function createPeerConnection(otherUid, isInitiator) {
 
     // Jika kita inisiator, buat Offer
     if (isInitiator) {
-        pc.createOffer().then(offer => {
-            pc.setLocalDescription(offer);
+        console.log("Creating offer for", otherUid);
+        pc.createOffer().then(async offer => {
+            await pc.setLocalDescription(offer);
             sendSignal(otherUid, 'offer', offer);
-        });
+        }).catch(e => console.error("Error creating offer:", e));
     }
 
     return pc;
