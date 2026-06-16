@@ -233,12 +233,25 @@ function render() {
     const expectedMainSrc = `https://www.youtube.com/embed/${pinned}?autoplay=1`;
     
     if (!currentMainFrame || currentMainFrame.src !== expectedMainSrc) {
-        mainVideo.innerHTML = "";
-        const mainFrame = document.createElement("iframe");
-        mainFrame.src = expectedMainSrc;
-        mainFrame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
-        mainFrame.allowFullscreen = true;
-        mainVideo.appendChild(mainFrame);
+        mainVideo.style.position = "relative"; // Agar tombol hapus bisa ditaruh di pojok
+        
+        mainVideo.innerHTML = `
+            <button class="delete-btn" style="opacity: 0.8; z-index: 50;" title="Hapus video utama">✖</button>
+            <iframe
+                src="${expectedMainSrc}"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                allowfullscreen>
+            </iframe>
+        `;
+        
+        // Fungsi hapus untuk video utama
+        mainVideo.querySelector(".delete-btn").onclick = (e) => {
+            e.stopPropagation();
+            videos = videos.filter(v => v !== pinned);
+            pinned = videos[0] ?? ""; // pindah pin ke video pertama yang tersisa
+            saveToFirebase();
+            render(); // Update UI secara instan
+        };
     }
 
     // ---- Bersihkan card yang sudah dihapus ------------------
