@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Live Stream Dashboard</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ===== DASHBOARD UTAMA ===== -->
+<div class="app" id="app">
+
+    <header>
+        <div class="header-left">
+            <h1>Live Stream Dashboard</h1>
+            <span class="room-badge" id="roomBadge">● Room: main</span>
+            <span class="sync-status" id="syncStatus">🟢 Terhubung</span>
+        </div>
+
+        <div class="header-right">
+            <span class="user-count" id="userCount"></span>
+            <button class="add-btn" onclick="openPopup()" title="Tambah Video">+</button>
+        </div>
+    </header>
+
+
+    <div class="dashboard">
+
+        <!-- VIDEO UTAMA -->
+        <div class="main-video" id="mainVideo"></div>
+
+        <!-- VIDEO KANAN -->
+        <div class="side-videos" id="sideVideos"></div>
+
+        <!-- VIDEO BAWAH -->
+        <div class="bottom-videos" id="bottomVideos"></div>
+
+    </div>
+
+
+    <!-- POPUP TAMBAH VIDEO -->
+    <div class="popup" id="popup">
+        <div class="popup-content">
+
+            <h2>Masukkan Link YouTube</h2>
+
+            <input
+                type="text"
+                id="youtubeLink"
+                placeholder="https://youtube.com/watch?v=..."
+                autocomplete="off"
+            >
+
+            <div class="popup-buttons">
+                <button class="ok-btn" onclick="addVideo()">✓ Tambah</button>
+                <button class="cancel-btn" onclick="closePopup()">✕ Batal</button>
+            </div>
+
+        </div>
+    </div>
+
+</div>
+
+
+<!-- Firebase SDK -->
+<script type="module" src="script.js"></script>
+
+</body>
+</html>
