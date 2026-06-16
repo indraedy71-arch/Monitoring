@@ -20,9 +20,19 @@
 
         <div class="header-right">
             <span class="user-count" id="userCount"></span>
+            
+            <!-- Voice Control Button -->
+            <button class="voice-btn" id="voiceBtn" onclick="toggleVoice()" title="Gabung Voice Chat">
+                <span class="icon">🎤</span>
+                <span class="text">Join Voice</span>
+            </button>
+
             <button class="add-btn" onclick="openPopup()" title="Tambah Video">+</button>
         </div>
     </header>
+
+    <!-- Hidden Container for Incoming Audio -->
+    <div id="audioContainer" style="display: none;"></div>
 
 
     <div class="dashboard">

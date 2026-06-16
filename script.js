@@ -2,17 +2,30 @@
 // Live Stream Dashboard — Multi-User Real-Time via Firebase
 // ============================================================
 
-import { initializeApp }         from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import { getDatabase, ref, set, onValue, remove, get }
-                                  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getDatabase, ref, set, onValue, remove, get, push, onChildAdded, onDisconnect }
+    from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
 // ------- State global ----------------------------------------
-let db       = null;
-let roomRef  = null;
+let db = null;
+let roomRef = null;
 let roomName = "main";
 
 let videos = [];   // array of YouTube IDs
 let pinned = "";   // ID video utama
+
+// ------- WebRTC State ----------------------------------------
+const myUid = Math.random().toString(36).substring(2, 15);
+let localStream = null;
+let peerConnections = {}; // { uid: RTCPeerConnection }
+let isVoiceActive = false;
+let isMuted = false;
+const iceServers = {
+    iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' }
+    ]
+};
 
 
 // ============================================================
@@ -20,14 +33,14 @@ let pinned = "";   // ID video utama
 // ============================================================
 
 const firebaseConfig = {
-  apiKey: "AIzaSyA_6MTwDrd6LLUl10akO3Fa2C2NYHkElxg",
-  authDomain: "displayer-4ec24.firebaseapp.com",
-  databaseURL: "https://displayer-4ec24-default-rtdb.asia-southeast1.firebasedatabase.app",
-  projectId: "displayer-4ec24",
-  storageBucket: "displayer-4ec24.firebasestorage.app",
-  messagingSenderId: "46767273157",
-  appId: "1:426767273157:web:09c8ef3fde14e9ec6e74ac",
-  measurementId: "G-GFDZQSSF21"
+    apiKey: "AIzaSyA_6MTwDrd6LLUl10akO3Fa2C2NYHkElxg",
+    authDomain: "displayer-4ec24.firebaseapp.com",
+    databaseURL: "https://displayer-4ec24-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "displayer-4ec24",
+    storageBucket: "displayer-4ec24.firebasestorage.app",
+    messagingSenderId: "46767273157",
+    appId: "1:426767273157:web:09c8ef3fde14e9ec6e74ac",
+    measurementId: "G-GFDZQSSF21"
 };
 
 // Inisialisasi Firebase
@@ -74,8 +87,8 @@ function saveToFirebase() {
     if (!roomRef) return;
 
     set(roomRef, {
-        videos : videos,
-        pinned : pinned,
+        videos: videos,
+        pinned: pinned,
         updatedAt: Date.now()
     });
 }
@@ -92,7 +105,7 @@ window.openPopup = function () {
 
 window.closePopup = function () {
     document.getElementById("popup").style.display = "none";
-    document.getElementById("youtubeLink").value   = "";
+    document.getElementById("youtubeLink").value = "";
 };
 
 
@@ -117,7 +130,7 @@ function getYoutubeId(url) {
 window.addVideo = function () {
 
     const url = document.getElementById("youtubeLink").value.trim();
-    const id  = getYoutubeId(url);
+    const id = getYoutubeId(url);
 
     if (!id) {
         alert("❌ Link YouTube tidak valid.");
@@ -184,25 +197,25 @@ function createCard(id) {
 
 function render() {
 
-    const mainVideo   = document.getElementById("mainVideo");
-    const sideVideos  = document.getElementById("sideVideos");
+    const mainVideo = document.getElementById("mainVideo");
+    const sideVideos = document.getElementById("sideVideos");
     const bottomVideos = document.getElementById("bottomVideos");
 
-    mainVideo.innerHTML    = "";
-    sideVideos.innerHTML   = "";
+    mainVideo.innerHTML = "";
+    sideVideos.innerHTML = "";
     bottomVideos.innerHTML = "";
 
     if (videos.length === 0) return;
 
     // ---- Video utama (dengan suara) -------------------------
     const mainFrame = document.createElement("iframe");
-    mainFrame.src   = `https://www.youtube.com/embed/${pinned}?autoplay=1`;
+    mainFrame.src = `https://www.youtube.com/embed/${pinned}?autoplay=1`;
     mainFrame.allow = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture";
     mainFrame.allowFullscreen = true;
     mainVideo.appendChild(mainFrame);
 
     // ---- Video lainnya --------------------------------------
-    const others    = videos.filter(v => v !== pinned);
+    const others = videos.filter(v => v !== pinned);
     const sideCount = 5;
 
     sideVideos.style.gridTemplateRows =
@@ -226,13 +239,13 @@ function render() {
 function updateSyncStatus(online) {
     const el = document.getElementById("syncStatus");
     el.textContent = online ? "🟢 Terhubung" : "🔴 Terputus";
-    el.style.color  = online ? "#4ade80" : "#f87171";
+    el.style.color = online ? "#4ade80" : "#f87171";
 }
 
 function showError(msg) {
     const box = document.getElementById("errorBox");
-    box.textContent    = msg;
-    box.style.display  = "block";
+    box.textContent = msg;
+    box.style.display = "block";
 }
 
 function hideError() {
@@ -254,3 +267,158 @@ document.addEventListener("keydown", (e) => {
         window.addVideo();
     }
 });
+
+
+// ============================================================
+// WEBRTC VOICE CHAT (OPEN MIC)
+// ============================================================
+
+window.toggleVoice = async function() {
+    const btn = document.getElementById("voiceBtn");
+    
+    if (!isVoiceActive) {
+        // Start Voice
+        try {
+            localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            isVoiceActive = true;
+            isMuted = false;
+            
+            btn.classList.add("active");
+            btn.classList.remove("muted");
+            btn.querySelector(".text").textContent = "Mute";
+            btn.querySelector(".icon").textContent = "🎙️";
+            
+            joinWebRTC();
+        } catch (err) {
+            console.error("Error accessing microphone:", err);
+            alert("❌ Tidak bisa mengakses mikrofon. Pastikan izin diberikan.");
+        }
+    } else {
+        // Toggle Mute / Leave
+        if (!isMuted) {
+            // Mute
+            localStream.getAudioTracks().forEach(track => track.enabled = false);
+            isMuted = true;
+            btn.classList.remove("active");
+            btn.classList.add("muted");
+            btn.querySelector(".text").textContent = "Unmute";
+            btn.querySelector(".icon").textContent = "🔇";
+        } else {
+            // Unmute
+            localStream.getAudioTracks().forEach(track => track.enabled = true);
+            isMuted = false;
+            btn.classList.add("active");
+            btn.classList.remove("muted");
+            btn.querySelector(".text").textContent = "Mute";
+            btn.querySelector(".icon").textContent = "🎙️";
+        }
+        // Note: To completely leave, user can refresh, or we can add a long-press/separate button.
+        // For simplicity, click toggles mute.
+    }
+};
+
+function joinWebRTC() {
+    const usersRef = ref(db, `rooms/${roomName}/webrtc/users`);
+    const myUserRef = ref(db, `rooms/${roomName}/webrtc/users/${myUid}`);
+    const signalsRef = ref(db, `rooms/${roomName}/webrtc/signals/${myUid}`);
+
+    // Hapus sesi jika disconnect
+    onDisconnect(myUserRef).remove();
+    set(myUserRef, { joinedAt: Date.now() });
+
+    // Listen untuk pengguna baru yang bergabung
+    onChildAdded(usersRef, (snapshot) => {
+        const otherUid = snapshot.key;
+        if (otherUid !== myUid) {
+            // Kita membuat penawaran (Offer) ke pengguna yang baru bergabung
+            createPeerConnection(otherUid, true);
+        }
+    });
+
+    // Listen untuk sinyal yang masuk (Offer, Answer, ICE Candidates)
+    onChildAdded(signalsRef, async (snapshot) => {
+        const signal = snapshot.val();
+        const fromUid = signal.from;
+
+        if (signal.type === 'offer') {
+            const pc = createPeerConnection(fromUid, false);
+            await pc.setRemoteDescription(new RTCSessionDescription(signal.data));
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            sendSignal(fromUid, 'answer', answer);
+        } else if (signal.type === 'answer') {
+            const pc = peerConnections[fromUid];
+            if (pc) {
+                await pc.setRemoteDescription(new RTCSessionDescription(signal.data));
+            }
+        } else if (signal.type === 'candidate') {
+            const pc = peerConnections[fromUid];
+            if (pc) {
+                await pc.addIceCandidate(new RTCIceCandidate(signal.data));
+            }
+        }
+    });
+}
+
+function createPeerConnection(otherUid, isInitiator) {
+    if (peerConnections[otherUid]) {
+        return peerConnections[otherUid];
+    }
+
+    const pc = new RTCPeerConnection(iceServers);
+    peerConnections[otherUid] = pc;
+
+    // Tambahkan track audio lokal kita ke koneksi
+    localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
+
+    // Kirim ICE candidates ke peer
+    pc.onicecandidate = (event) => {
+        if (event.candidate) {
+            sendSignal(otherUid, 'candidate', event.candidate);
+        }
+    };
+
+    // Terima audio track dari peer
+    pc.ontrack = (event) => {
+        const audioContainer = document.getElementById("audioContainer");
+        let audioEl = document.getElementById("audio_" + otherUid);
+        
+        if (!audioEl) {
+            audioEl = document.createElement("audio");
+            audioEl.id = "audio_" + otherUid;
+            audioEl.autoplay = true;
+            audioContainer.appendChild(audioEl);
+        }
+        audioEl.srcObject = event.streams[0];
+    };
+
+    // Bersihkan jika koneksi putus
+    pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+            const audioEl = document.getElementById("audio_" + otherUid);
+            if (audioEl) audioEl.remove();
+            pc.close();
+            delete peerConnections[otherUid];
+        }
+    };
+
+    // Jika kita inisiator, buat Offer
+    if (isInitiator) {
+        pc.createOffer().then(offer => {
+            pc.setLocalDescription(offer);
+            sendSignal(otherUid, 'offer', offer);
+        });
+    }
+
+    return pc;
+}
+
+function sendSignal(targetUid, type, data) {
+    const signalRef = ref(db, `rooms/${roomName}/webrtc/signals/${targetUid}`);
+    const newSignalRef = push(signalRef);
+    set(newSignalRef, {
+        from: myUid,
+        type: type,
+        data: JSON.parse(JSON.stringify(data))
+    });
+}
