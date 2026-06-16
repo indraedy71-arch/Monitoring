@@ -330,8 +330,11 @@ function joinWebRTC() {
     onChildAdded(usersRef, (snapshot) => {
         const otherUid = snapshot.key;
         if (otherUid !== myUid) {
-            // Kita membuat penawaran (Offer) ke pengguna yang baru bergabung
-            createPeerConnection(otherUid, true);
+            // Untuk menghindari konflik (kedua sisi mengirim penawaran),
+            // hanya satu pihak yang membuat penawaran (berdasarkan urutan UID)
+            if (myUid > otherUid) {
+                createPeerConnection(otherUid, true);
+            }
         }
     });
 
@@ -346,15 +349,32 @@ function joinWebRTC() {
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             sendSignal(fromUid, 'answer', answer);
+            
+            // Tambahkan kandidat ICE yang mungkin tertunda
+            if (pc.pendingCandidates) {
+                pc.pendingCandidates.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch(e => console.error(e)));
+                pc.pendingCandidates = [];
+            }
         } else if (signal.type === 'answer') {
             const pc = peerConnections[fromUid];
-            if (pc) {
+            if (pc && pc.signalingState !== 'stable') {
                 await pc.setRemoteDescription(new RTCSessionDescription(signal.data));
             }
+            // Tambahkan kandidat ICE yang mungkin tertunda
+            if (pc && pc.pendingCandidates) {
+                pc.pendingCandidates.forEach(c => pc.addIceCandidate(new RTCIceCandidate(c)).catch(e => console.error(e)));
+                pc.pendingCandidates = [];
+            }
         } else if (signal.type === 'candidate') {
-            const pc = peerConnections[fromUid];
-            if (pc) {
-                await pc.addIceCandidate(new RTCIceCandidate(signal.data));
+            let pc = peerConnections[fromUid];
+            if (!pc) {
+                pc = createPeerConnection(fromUid, false);
+            }
+            if (pc.remoteDescription) {
+                pc.addIceCandidate(new RTCIceCandidate(signal.data)).catch(e => console.error(e));
+            } else {
+                pc.pendingCandidates = pc.pendingCandidates || [];
+                pc.pendingCandidates.push(signal.data);
             }
         }
     });
